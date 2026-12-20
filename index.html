@@ -1305,14 +1305,17 @@ bBtn();
 </script>
 <div id="pk" hidden><i></i><span></span></div>
 <script>
-/* ===== v0.5.2: online multiplayer (PeerJS direct + relay fallback, room codes, host-authoritative) ===== */
+/* ===== v0.5.3: online multiplayer (PeerJS direct + Supabase Realtime relay) ===== */
 (()=>{
 const ICE={iceServers:[{urls:'stun:stun.l.google.com:19302'},{urls:'stun:stun1.l.google.com:19302'},{urls:'stun:stun.cloudflare.com:3478'},{urls:'stun:global.stun.twilio.com:3478'},
  {urls:['turn:openrelay.metered.ca:80','turn:openrelay.metered.ca:443','turns:openrelay.metered.ca:443?transport=tcp'],username:'openrelayproject',credential:'openrelayproject'}]};
 const PFX='minechest-',CH='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+// Supabase Realtime configuration: paste your project's URL and publishable key here.
+const SUPABASE_URL='https://ezvwlqkszjdcgcfaoltq.supabase.co';
+const SUPABASE_KEY='sb_publishable_JBpvAlKtxcd14qhSTfhBxg_7UefWfQr';
 const N=window.NET={on:false,host:false,guest:false,peer:null,conn:null,pending:false,hReady:false,gReady:false,ready:false,gDeck:null,bdc:null,code:''};
 N.send=m=>{try{if(N.conn&&N.conn.open)N.conn.send(m)}catch(e){}};
-const genCode=()=>Array.from({length:5},()=>CH[Math.random()*CH.length|0]).join('');
+const genCode=()=>Array.from({length:8},()=>CH[Math.random()*CH.length|0]).join('');
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 
 /* ---- mirror (guest sees the board rotated 180 degrees, as player 0) ---- */
@@ -1365,28 +1368,33 @@ render=function(){
   else if(G.over===null&&N.pending&&G.turn===0){const m=$('#msg');m.textContent='Sending…'}
   const t=$('#gTtl');t.textContent=t.textContent.replace('· bot','· friend')}};
 
-/* ---- relay fallback (ntfy.sh pub/sub): works through any NAT/firewall ---- */
-const RURL='https://ntfy.sh/';
-const R={es:null,topic:'',me:'',role:'',peer:null,conn:null,seq:0,q:Promise.resolve(),rq:Promise.resolve(),asm:{},seen:{},timer:null};
-const rid=()=>Array.from({length:6},()=>'abcdefghijkmnpqrstuvwxyz'[Math.random()*24|0]).join('');
+/* ---- relay fallback (Supabase Realtime Broadcast) ---- */
+const R={client:null,channel:null,topic:'',me:'',role:'',peer:null,conn:null,seq:0,q:Promise.resolve(),rq:Promise.resolve(),asm:{},seen:{},timer:null};
+const rid=()=>Array.from({length:8},()=>'abcdefghijkmnpqrstuvwxyz'[Math.random()*24|0]).join('');
 const hasCS=typeof CompressionStream!=='undefined'&&typeof DecompressionStream!=='undefined';
 const b64=u=>{let s='';for(let i=0;i<u.length;i+=0x8000)s+=String.fromCharCode.apply(null,u.subarray(i,i+0x8000));return btoa(s)};
 const unb64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
 async function gz(str){const cs=new CompressionStream('gzip'),w=cs.writable.getWriter();w.write(new TextEncoder().encode(str));w.close();return new Uint8Array(await new Response(cs.readable).arrayBuffer())}
 async function gunz(u){const ds=new DecompressionStream('gzip'),w=ds.writable.getWriter();w.write(u);w.close();return new TextDecoder().decode(await new Response(ds.readable).arrayBuffer())}
-async function pub(text){const url=RURL+R.topic;
- for(let a=0;a<5;a++){try{const r=await fetch(url,{method:'POST',body:text});if(r.ok)return true;await sleep(r.status===429?2500*(a+1):600)}catch(e){await sleep(800)}}return false}
+async function loadSupabase(){
+ if(R.client)return R.client;
+ if(!/^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(SUPABASE_URL)||!SUPABASE_KEY||SUPABASE_KEY.includes('YOUR_SUPABASE'))throw new Error('Supabase is not configured. Add your Project URL and publishable key in the Supabase configuration section of this HTML file.');
+ if(!window.supabase?.createClient)await new Promise((ok,no)=>{const s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2';s.onload=()=>window.supabase?.createClient?ok():no(new Error('Could not load the Supabase client library.'));s.onerror=()=>no(new Error('Could not load the Supabase client library. Check your internet connection.'));document.head.appendChild(s)});
+ R.client=window.supabase.createClient(SUPABASE_URL,SUPABASE_KEY,{realtime:{params:{eventsPerSecond:20}}});return R.client
+}
+async function pub(text){if(!R.channel)return false;try{const result=await R.channel.send({type:'broadcast',event:'mc',payload:{data:text}});return result==='ok'||result?.status==='ok'}catch(e){return false}}
 function rsend(obj){const seq=++R.seq,me=R.me;
  R.q=R.q.then(async()=>{const s=JSON.stringify(obj);let p='j'+s;
   if(hasCS&&s.length>500){try{p='z'+b64(await gz(s))}catch(e){}}
   const k=Math.max(1,Math.ceil(p.length/3300));
-  for(let i=0;i<k;i++)await pub(me+'|'+seq+'|'+i+'|'+k+'|'+p.slice(i*3300,(i+1)*3300))}).catch(()=>{})}
-function rstop(){if(R.es){try{R.es.close()}catch(e){}R.es=null}clearInterval(R.timer);R.peer=null;R.conn=null}
-function rstart(code,role){return new Promise((ok,no)=>{rstop();R.role=role;R.topic='minechest-'+code.toLowerCase();R.me=rid();R.asm={};R.seen={};
- let done=false;const es=new EventSource(RURL+R.topic+'/sse');R.es=es;
- es.onopen=()=>{if(!done){done=true;ok()}};es.onerror=()=>{};
- es.onmessage=ev=>{try{const o=JSON.parse(ev.data);if(o.event==='message'&&typeof o.message==='string')rrecv(o.message)}catch(e){}};
- setTimeout(()=>{if(!done){done=true;no(new Error('relay unreachable'))}},9000)})}
+  for(let i=0;i<k;i++){const ok=await pub(me+'|'+seq+'|'+i+'|'+k+'|'+p.slice(i*3300,(i+1)*3300));if(!ok)throw new Error('Supabase did not accept a relay message')}}).catch(e=>{console.warn('[MineChest relay]',e)})}
+function rstop(){if(R.channel&&R.client){const ch=R.channel;R.channel=null;try{R.client.removeChannel(ch)}catch(e){}}clearInterval(R.timer);R.peer=null;R.conn=null}
+function rstart(code,role){return new Promise(async(ok,no)=>{rstop();R.role=role;R.topic='minechest-'+code.toLowerCase();R.me=rid();R.asm={};R.seen={};
+ try{const client=await loadSupabase();const ch=client.channel(R.topic,{config:{broadcast:{self:false,ack:true},private:false}});R.channel=ch;
+  ch.on('broadcast',{event:'mc'},ev=>{const t=ev?.payload?.data;if(typeof t==='string')rrecv(t)});
+  let settled=false;const timer=setTimeout(()=>{if(!settled){settled=true;no(new Error('Timed out subscribing to the Supabase room. Check your Project URL, publishable key, and Realtime availability.'))}},12000);
+  ch.subscribe(status=>{if(status==='SUBSCRIBED'&&!settled){settled=true;clearTimeout(timer);ok()}else if((status==='CHANNEL_ERROR'||status==='TIMED_OUT'||status==='CLOSED')&&!settled){settled=true;clearTimeout(timer);no(new Error('Supabase Realtime subscription failed: '+status))}})
+ }catch(e){no(e)}})}
 function rrecv(t){const a=t.indexOf('|'),b=t.indexOf('|',a+1),c=t.indexOf('|',b+1),d=t.indexOf('|',c+1);if(d<0)return;
  const from=t.slice(0,a),seq=t.slice(a+1,b),i=+t.slice(b+1,c),k=+t.slice(c+1,d),dat=t.slice(d+1);
  if(from===R.me)return;const key=from+':'+seq;if(R.seen[key])return;
@@ -1402,7 +1410,7 @@ function rroute(from,o){
 function mkRelayConn(){const h={};
  const c={open:true,relay:true,on(e,f){h[e]=f},fire(e,v){try{h[e]&&h[e](v)}catch(x){}},
   send(m){rsend({m})},
-  close(){try{fetch(RURL+R.topic,{method:'POST',body:R.me+'|'+(++R.seq)+'|0|1|j'+JSON.stringify({t:'bye'}),keepalive:true})}catch(e){}rstop()}};
+  close(){rsend({t:'bye'});rstop()}};
  R.conn=c;wire(c,R.role==='host')}
 function guestRelay(code){return rstart(code,'guest').then(()=>{let t=0;const go=()=>{if(N.on||R.peer||++t>9){clearInterval(R.timer);return}rsend({t:'join'})};go();R.timer=setInterval(go,2500)})}
 
@@ -1415,7 +1423,7 @@ function loadPeer(){return new Promise((ok,no)=>{if(window.Peer)return ok();
 function teardown(){clearTimeout(tmo);const c=N.conn;N.on=false;N.host=N.guest=false;N.pending=false;N.hReady=N.gReady=N.ready=false;N.gDeck=null;
  try{c&&c.close()}catch(e){}try{N.peer&&N.peer.destroy()}catch(e){}N.conn=N.peer=null;rstop();R.role=''}
 function lobby(){UI.lock=true;
- modal(`<h2>🌐 Play online</h2><p class="note" style="font-size:14px">Play a friend over the internet, any Wi-Fi. You both need this same file and an internet connection.</p><button class="big pri" id="nC">Create room</button><div class="row" style="flex-wrap:nowrap"><input id="nCode" maxlength="6" placeholder="ROOM CODE" autocapitalize="characters" autocomplete="off" style="flex:1;min-width:0;font:inherit;font-size:20px;letter-spacing:5px;text-transform:uppercase;text-align:center;padding:10px;border-radius:10px;background:#33333f;color:#fff;border:1px solid #4a4a58"><button id="nJ" class="big" style="width:auto;padding:10px 18px;font-size:16px">Join</button></div><button id="nX">Cancel</button>`);
+ modal(`<h2>🌐 Play online</h2><p class="note" style="font-size:14px">Play a friend over the internet, any Wi-Fi. You both need this same file and an internet connection.</p><button class="big pri" id="nC">Create room</button><div class="row" style="flex-wrap:nowrap"><input id="nCode" maxlength="8" placeholder="ROOM CODE" autocapitalize="characters" autocomplete="off" style="flex:1;min-width:0;font:inherit;font-size:20px;letter-spacing:5px;text-transform:uppercase;text-align:center;padding:10px;border-radius:10px;background:#33333f;color:#fff;border:1px solid #4a4a58"><button id="nJ" class="big" style="width:auto;padding:10px 18px;font-size:16px">Join</button></div><button id="nX">Cancel</button>`);
  $('#nX').onclick=()=>{UI.lock=false;closeModal()};$('#nC').onclick=createRoom;
  const go=()=>{const c=$('#nCode').value.trim().toUpperCase();if(c.length<4){toast('Type the room code');return}joinRoom(c)};
  $('#nJ').onclick=go;$('#nCode').onkeydown=e=>{if(e.key==='Enter')go()}}
@@ -1434,14 +1442,15 @@ async function createRoom(){
   mk();setTimeout(()=>fin(null),9000)});
  if(!code)code=genCode();
  N.code=code;
+ try{await rstart(code,'host')}catch(e){netErr(e.message||'Could not start the Supabase relay.');return}
  status(`<h2>🌐 Room created</h2><p class="note">Send this code to your friend, then keep this screen open:</p><div style="font-size:48px;letter-spacing:10px;text-align:center;color:var(--acc);font-weight:800;text-shadow:0 0 14px #7ed95788">${code}</div><button id="nCp">Copy code</button><p class="note" style="text-align:center">Waiting for your friend to join…</p>`);
  $('#nCp').onclick=()=>{try{navigator.clipboard.writeText(code).then(()=>toast('Code copied'),()=>toast(code))}catch(e){toast(code)}};
- rstart(code,'host').catch(()=>{})}
+}
 async function joinRoom(code){
  status('<h2>🌐 Joining '+code+'…</h2><p class="note">Connecting to your friend…</p>');
  let fell=false;
  const fall=async()=>{if(fell||N.on)return;fell=true;status('<h2>🌐 Joining '+code+'…</h2><p class="note">Direct link failed, trying the relay…</p>');
-  try{await guestRelay(code)}catch(e){netErr('Could not reach the relay server either. Check your internet connection.')}};
+  try{await guestRelay(code)}catch(e){netErr(e.message||'Could not connect through Supabase Realtime.')}};
  try{await loadPeer()}catch(e){return fall()}
  const p=new Peer({config:ICE});N.peer=p;
  p.on('open',()=>{const c=p.connect(PFX+code,{serialization:'json',reliable:true});wire(c,false)});
