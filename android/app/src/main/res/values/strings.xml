@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">MineChest</string>
+    <string name="title_activity_main">MineChest</string>
+    <string name="package_name">com.ionyne.minechest</string>
+    <string name="custom_url_scheme">com.ionyne.minechest</string>
+</resources>
